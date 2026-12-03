@@ -18,8 +18,8 @@ In version 0.1.6, an exact Revision ID uses `GetItemRevisionsByHRID`, verifies a
 2. The content type is exactly Component, Symbol or PcbComponent (footprint).
 3. The candidate is not the native latest revision and is not already named Obsolete. The active native workspace user must satisfy the actual revision, operation and transition permission checks described in [WORKSPACE_PERMISSIONS.md](WORKSPACE_PERMISSIONS.md), or the documented workspace administrator override. Unknown rights block selection.
 4. Exactly one state named Obsolete exists in the item's lifecycle definition; exactly one direct transition links the current state to it in that same definition. Multi-step routes and ambiguous states are blocked.
-5. All non-Obsolete referencing parent revisions are explicitly selected and eligible, or the operation is blocked. A topological sort processes them first; cycles are blocked.
-6. Before each individual write, the snapshot and dependency checks are repeated. Dependencies must now actually be Obsolete. An intent record is flushed to disk. The native writer rereads eligibility and identity once more before submission.
+5. Component retirement ignores project usage. For a symbol or footprint, each non-Obsolete parent must be an eligible, explicitly selected revision. The plan processes parents first and skips any model with a missing prerequisite or a dependency cycle.
+6. Before each write, the extension rereads the revision and checks that any model dependencies are now Obsolete. An intent record is flushed to disk. The native writer rereads eligibility and session identity before submitting the event.
 
 The server still decides whether the current principal may perform the native transition. No permissions, definitions or administrative settings are changed by the extension. Actual server-side lifecycle validation behavior must be checked in a sandbox installation; compilation alone is not evidence of full equivalence to every Explorer validation workflow.
 
@@ -27,7 +27,7 @@ The server still decides whether the current principal may perform the native tr
 
 An accepted response must identify exactly one requested revision and target state. A force-refreshed read must show the selected target state. Every other revision present in the before-snapshot, including the then-latest revision, must still exist with its original state. The selected revision must still be non-latest and the workspace/user must be unchanged. A verified journal record is then flushed.
 
-A refusal, timeout, missing acknowledgment, changed identity, failed audit write or failed postcondition stops the batch. There is no automatic retry and no rollback transition. A response may have been lost after a successful server commit; an `intent` without `verified` requires reviewing the native revision timeline. A manually initiated new scan/confirmation is a new user action, not automatic recovery.
+A revision blocked before submission is skipped. A native refusal can be skipped when a failed singleton result identifies the submitted event and a fresh read confirms that the revision states stayed the same. The report lists each skip and its reason. A timeout, ambiguous acknowledgment, changed identity, audit failure or failed verification stops the batch. Review the native revision timeline for an `intent` with neither a `verified` nor a `skipped` event before a manual retry.
 
 The cancel button is processed between native operations, never by aborting an in-flight server mutation. All SDK calls remain on Altium's UI thread. The UI disables scan, selection, apply and closing during work to prevent reentrancy; it pumps messages at progress boundaries, after which identities and snapshots are checked again.
 
@@ -37,7 +37,7 @@ The modeless window retains rows after every batch. Only a durably audited verif
 
 - No server-side atomic compare-and-swap or lock covering revision deletion/restoration and transition is exposed by the SDK interface used. Another client can race after the final read. Prevent concurrent lifecycle-definition edits, revision deletion/restoration and dependency edits for the affected items during execution.
 - `GetLastItemRevision` and the all/hidden-revision response must be compared with Explorer's complete history in the target Designer/workspace version, including planned and inapplicable latest revisions.
-- Revision links can be filtered by access rights. Parent links outside what the server returns cannot be discovered by this client. Cross-workspace or unreadable parents that are returned are blocked.
+- Model parent links can be filtered by access rights. Cross-workspace or unreadable parents that the server does return block the affected symbol or footprint.
 - Historical project usage, external documents and non-native model references may not be represented by the revision-link API. Obsolescence changes applicability warnings in designs that still use those old revisions; it does not update designs to a newer revision.
 - The native SDK is proprietary and version-dependent. Compilation, EPD registration, deployed hashes, loading, the English branded window and a complete read-only scan through the connected Components hierarchy were verified locally. Independent reconciliation against Explorer and native transition behavior still require sandbox acceptance tests.
 - Batches contain separate lifecycle events. Successfully verified events remain if a later one fails. Server audit records and the local journal preserve the per-revision trail.

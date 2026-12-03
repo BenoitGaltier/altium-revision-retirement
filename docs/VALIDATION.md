@@ -2,6 +2,8 @@
 
 ## Verified during development
 
+- Version 0.1.10 includes isolated regressions for a component used in a project, per-revision skips, model dependency ordering, an explicit server refusal, and a lost or inconsistent response. The WinForms test checks that a blocked row remains visible with its reason and that the batch summary shows the other revision as verified.
+
 - Version 0.1.9: 112 isolated engine/inventory tests cover direct lookup by the native lifecycle operation GUID, configured refusals, absent ACL responses, preserved request errors, unresolved memberships and sanitized/bounded diagnostics. The identifier is independently checked against the installed vendor `DXPServerSDK.dll` constant through the developer-only metadata contract test. Compilation and fixtures still do not prove effective permissions in the affected user's workspace/session.
 
 - Full Release build against local Designer Agile 26.11.1.28 / SDK 4.0 / .NET Framework 4.8, with warnings treated as errors.
@@ -32,11 +34,11 @@ Use a disposable workspace or test folder with components and models created spe
    - Separately remove revision edit access, the global grant and the local transition grant on disposable test content. Verify each specific blocking message, then restore the test setup. Test direct user, configured group, organization, Owner and Collaborator grants.
    - Confirm that the adapter's native permission mode 0/1 interpretation agrees with Controlled/Using Approvals in the native editor. Standard users must be directed to approvals; workspace administrators retain their documented override.
    - Revoke a group/global/local grant between scan and confirmation, and between confirmation and execution. Refresh and execution must read a fresh context and no unauthorized event may be submitted. Unreadable configuration or unknown native identifiers/membership formats must say Permissions not verified, never silently allow the transition.
-5. Create a latest component that references an old symbol or footprint. Selecting that model must be blocked. Then create an eligible old parent referencing an old model; explicitly selecting both must produce a parent-before-model plan. An unselected non-Obsolete parent must still block it.
+5. Select an old component used by a test project and an old model used by a latest component. The component should be eligible if it passes the workspace checks. The model should be skipped with the parent's revision ID in the report. Compare the project and latest component states before and after the batch. Select an eligible old parent and its old model together to verify parent-first execution.
 6. Switch the active workspace/user after scan or after preview. The operation must stop without applying the stale plan to either workspace.
 7. With a role allowed to read but forbidden to perform the transition, verify the native server rejects the event. Verify a lifecycle rule that the native Explorer validation rejects is also rejected. Do not proceed if the SDK call bypasses a rule required by your organization.
 8. On one disposable eligible revision, confirm a transition with a test note. Compare the native history note, the revision GUID, all other revision states, latest state and stored model/component content before and after. Only the chosen old revision's lifecycle event should change.
-9. Verify a two-item batch, user cancellation between items, a server refusal, and network interruption. No uncertain request may be retried automatically. Check the CSV `intent` and `verified` events against native history.
+9. Verify a two-item batch, user cancellation between items, an explicit server refusal, and network interruption. A refusal that can be verified should leave that revision unchanged and allow the independent revision to proceed. An uncertain request should stop the batch and leave remaining revisions unattempted. Compare the CSV `intent`, `verified` and `skipped` events to the report and native history.
    - The list and unattempted selections must survive cancellation, completion and failure. Verified rows must show Obsolete, be unchecked and be blocked; uncertain rows must stay blocked until timeline review and a targeted Refresh list. Refresh must not scan unrelated folders or items, and newly latest revisions must remain protected.
 10. Rescan after completion. Treated revisions should disappear. Check both old placed design instances and new-component placement for the expected lifecycle/applicability behavior.
 

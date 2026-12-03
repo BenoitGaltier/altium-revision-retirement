@@ -26,29 +26,31 @@ namespace AltiumRevisionRetirement
         public string CurrentState { get; private set; }
         public string Availability { get; private set; }
         public bool Selected;
-        bool retired, uncertain;
-        public bool Selectable { get { return !retired && !uncertain && Candidate.Selectable; } }
+        bool retired, blocked, pending;
+        public bool Selectable { get { return !retired && !blocked && !pending && Candidate.Selectable; } }
         public RevisionRow(Candidate candidate) { Refresh(candidate); }
         public void AuditEvent(string name,Candidate actual=null)
         {
             if(actual!=null) Candidate=actual;
-            if(name=="intent") { uncertain=true;Selected=false;Availability="Transition pending verification"; }
-            else if(name=="verified") { uncertain=false;retired=true;Selected=false;CurrentState="Obsolete";Availability="Transition verified; retained in the list"; }
+            if(name=="intent") { pending=true;Selected=false;Availability="Transition pending verification"; }
+            else if(name=="verified") { MarkObsolete();Availability="Transition verified"; }
             else if(name=="unknown-or-rejected" || name=="verification-failed")
-            { uncertain=true;Selected=false;Availability="Unverified result; check the Altium timeline, then refresh this list"; }
+                MarkUnverified();
         }
+        void MarkUnverified()
+        { Block(CurrentState,"Unverified result. Check the Altium timeline, then refresh this list."); }
         public void FinishAttempt()
-        { if(uncertain) Availability="Unverified result; check the Altium timeline, then refresh this list"; }
+        { if(pending) MarkUnverified(); }
         public void Refresh(Candidate candidate)
         {
-            Candidate=candidate;CurrentState=candidate.BeforeName;retired=false;uncertain=false;
-            Availability=candidate.Selectable ? "Workspace permissions verified; dependencies will be checked before applying" : candidate.Reason;
+            Candidate=candidate;CurrentState=candidate.BeforeName;retired=false;blocked=false;pending=false;
+            Availability=candidate.Selectable ? "Workspace permissions verified" : candidate.Reason;
             if(!Selectable) Selected=false;
         }
         public void Block(string state,string reason)
-        { CurrentState=state;uncertain=true;Selected=false;Availability=reason; }
+        { CurrentState=state;blocked=true;pending=false;Selected=false;Availability=reason; }
         public void MarkObsolete()
-        { uncertain=false;retired=true;Selected=false;CurrentState="Obsolete";Availability="Obsolete state confirmed by refresh; retained in the list"; }
+        { pending=false;blocked=false;retired=true;Selected=false;CurrentState="Obsolete";Availability="Obsolete state confirmed by refresh"; }
     }
     // Persist the audit record before changing the display. This observer never writes to Altium.
     internal sealed class ObservedAudit: IAudit

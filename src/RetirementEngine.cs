@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace AltiumRevisionRetirement
 {
@@ -72,7 +73,43 @@ namespace AltiumRevisionRetirement
     public sealed class Plan
     {
         internal readonly List<Candidate> Ordered = new List<Candidate>();
+        internal readonly List<BlockedRevision> Blocked = new List<BlockedRevision>();
         public IList<Candidate> Candidates { get { return Ordered.AsReadOnly(); } }
+        public IList<BlockedRevision> Skipped { get { return Blocked.AsReadOnly(); } }
+    }
+    public sealed class BlockedRevision
+    {
+        public Candidate Candidate { get; private set; }
+        public string Reason { get; private set; }
+        internal BlockedRevision(Candidate candidate, string reason) { Candidate=candidate; Reason=reason; }
+    }
+    public sealed class BatchResult
+    {
+        readonly int selectedCount;
+        internal readonly List<BlockedRevision> Blocked;
+        internal BatchResult(Plan plan)
+        {
+            Blocked=new List<BlockedRevision>(plan.Skipped);
+            selectedCount=plan.Candidates.Count+Blocked.Count;
+        }
+        public IList<BlockedRevision> Skipped { get { return Blocked.AsReadOnly(); } }
+        public int VerifiedCount { get; internal set; }
+        public Candidate UnverifiedRevision { get; internal set; }
+        public string StopReason { get; internal set; }
+        public int NotAttemptedCount { get { return selectedCount-VerifiedCount-Blocked.Count-(UnverifiedRevision==null ? 0 : 1); } }
+    }
+    internal sealed class WorkspaceChangedException : InvalidOperationException
+    {
+        public WorkspaceChangedException() : base("The active workspace or user changed. Scan again.") { }
+    }
+    internal sealed class RevisionBlockedException : InvalidOperationException
+    {
+        public RevisionBlockedException(string reason) : base(reason) { }
+    }
+    // The adapter uses this only for an explicit failure record matching the submitted event.
+    internal sealed class TransitionRejectedException : InvalidOperationException
+    {
+        public TransitionRejectedException(string reason) : base(reason) { }
     }
     public sealed class RetirementEngine
     {
@@ -144,30 +181,62 @@ namespace AltiumRevisionRetirement
                 { var c=Describe(workspace,item,revision); if(c!=null) result.Add(c); }
             return result.OrderBy(c=>c.Kind).ThenBy(c=>c.ItemHrid).ThenBy(c=>c.RevisionHrid).ToList();
         }
-        void CheckWorkspace(string key)
+        internal void CheckWorkspace(string key)
         {
             if (gateway.ActiveWorkspace().Key != key)
-                throw new InvalidOperationException("The active workspace or user changed. Scan again.");
+                throw new WorkspaceChangedException();
         }
-        Candidate Refresh(Candidate expected)
-        {
-            Item snapshot;
-            return Refresh(expected,out snapshot);
-        }
-        Candidate Refresh(Candidate expected, out Item item)
+        T ReadForRevision<T>(Candidate expected, Func<T> read)
         {
             CheckWorkspace(expected.Workspace.Key);
-            item=gateway.ReadItem(expected.ItemGuid); Validate(item);
-            if (!Id.Same(item.Guid,expected.ItemGuid)) throw new InvalidOperationException("Altium returned a different item.");
-            var revision=item.Revisions.SingleOrDefault(r=>Id.Same(r.Guid,expected.RevisionGuid));
-            var actual=revision==null ? null: Describe(expected.Workspace,item,revision);
-            if(actual!=null && !actual.Selectable)
-                throw new InvalidOperationException(expected.RevisionHrid+": "+actual.Reason+" Refresh the list before continuing.");
-            if(actual==null || !actual.Selectable || actual.BeforeGuid!=expected.BeforeGuid ||
-                actual.TargetGuid!=expected.TargetGuid || actual.TransitionGuid!=expected.TransitionGuid || actual.Kind!=expected.Kind)
-                throw new InvalidOperationException("This revision is protected or changed since the scan: "+expected.RevisionHrid+". Scan again.");
-            CheckWorkspace(expected.Workspace.Key);
+            try { return read(); }
+            catch(WorkspaceChangedException) { throw; }
+            catch(InvalidOperationException error) { throw new RevisionBlockedException(PermissionDiagnostics.Sanitize(error.Message)); }
+            catch(COMException error) { throw new RevisionBlockedException(PermissionDiagnostics.Summarize(error)); }
+            finally { CheckWorkspace(expected.Workspace.Key); }
+        }
+        internal Candidate Refresh(Candidate expected, out Item item)
+        {
+            Item snapshot=null;
+            var actual=ReadForRevision(expected,()=>
+            {
+                snapshot=gateway.ReadItem(expected.ItemGuid);
+                if(snapshot==null || !Id.Same(snapshot.Guid,expected.ItemGuid))
+                    throw new InvalidOperationException("Altium did not return the requested item.");
+                Validate(snapshot);
+                if(snapshot.Kind!=expected.Kind)
+                    throw new InvalidOperationException("The item type changed since the scan.");
+                var revision=snapshot.Revisions.SingleOrDefault(r=>Id.Same(r.Guid,expected.RevisionGuid));
+                if(revision==null) throw new InvalidOperationException("The selected revision is unavailable.");
+                if(Id.Same(revision.Guid,snapshot.LatestGuid)) throw new InvalidOperationException("This is now the latest revision and is protected.");
+                if(Obsolete(revision.StateName)) throw new InvalidOperationException("This revision is already Obsolete.");
+                var fresh=Describe(expected.Workspace,snapshot,revision);
+                if(!fresh.Selectable) throw new InvalidOperationException(fresh.Reason);
+                if(fresh.BeforeGuid!=expected.BeforeGuid || fresh.TargetGuid!=expected.TargetGuid || fresh.TransitionGuid!=expected.TransitionGuid)
+                    throw new InvalidOperationException("The state or transition changed since the scan. Refresh the list.");
+                return fresh;
+            });
+            item=snapshot;
             return actual;
+        }
+        IList<Parent> ActiveModelParents(Candidate candidate)
+        {
+            // A component's use in a design is not a prerequisite for retiring that component revision.
+            if(candidate.Kind=="Component") return new Parent[0];
+            return ReadForRevision(candidate,()=>
+            {
+                var parents=gateway.ReadParents(candidate.RevisionGuid);
+                if(parents==null) throw new InvalidOperationException("Altium did not return the model dependencies.");
+                foreach(var parent in parents)
+                {
+                    if(!Id.Same(parent.WorkspaceGuid,candidate.Workspace.Guid))
+                        throw new InvalidOperationException("Model dependency in another workspace: "+parent.Hrid);
+                    Id.Of(parent.RevisionGuid);
+                    if(string.IsNullOrWhiteSpace(parent.StateName))
+                        throw new InvalidOperationException("The model parent's lifecycle state is unknown: "+parent.Hrid);
+                }
+                return parents.Where(p=>!Obsolete(p.StateName)).ToList();
+            });
         }
         public Plan Prepare(IEnumerable<Candidate> selection)
         {
@@ -178,60 +247,165 @@ namespace AltiumRevisionRetirement
             var selected=selection.ToList();
             if(selected.Count==0) throw new InvalidOperationException("Select at least one revision.");
             var key=selected[0].Workspace.Key;
-            if(selected.Any(c=>!c.Selectable || c.Workspace.Key!=key) ||
+            if(selected.Any(c=>c.Workspace.Key!=key) ||
                 selected.Select(c=>Id.Of(c.RevisionGuid)).Distinct().Count()!=selected.Count)
-                throw new InvalidOperationException("The selection is inconsistent or contains a blocked revision.");
-            foreach(var c in selected) { Refresh(c); progress("Checking: "+c.RevisionHrid); }
-            var plan=new Plan(); var visiting=new HashSet<string>(); var done=new HashSet<string>();
-            var byId=selected.ToDictionary(c=>Id.Of(c.RevisionGuid));
-            foreach(var c in selected) { Visit(c,byId,visiting,done,plan); progress("Dependencies: "+c.RevisionHrid); }
+                throw new InvalidOperationException("The selection spans multiple sessions or contains duplicate revisions.");
             CheckWorkspace(key);
+            var eligible=new List<Candidate>();
+            var reasons=new Dictionary<string,string>();
+            foreach(var candidate in selected)
+            {
+                progress("Checking "+candidate.RevisionHrid);
+                try
+                {
+                    if(!candidate.Selectable) throw new RevisionBlockedException(candidate.Reason);
+                    Item snapshot;
+                    eligible.Add(Refresh(candidate,out snapshot));
+                }
+                catch(RevisionBlockedException blocked) { reasons.Add(candidate.RevisionGuid,blocked.Message); }
+            }
+            var plan=new Plan();
+            var byId=eligible.ToDictionary(c=>c.RevisionGuid);
+            var visiting=new HashSet<string>();
+            var checkedRevisions=new HashSet<string>();
+            foreach(var candidate in eligible)
+            {
+                if(candidate.Kind!="Component") progress("Checking model dependencies for "+candidate.RevisionHrid);
+                Visit(candidate,byId,visiting,checkedRevisions,reasons,plan);
+            }
+            CheckWorkspace(key);
+            foreach(var candidate in selected)
+            {
+                string reason;
+                if(reasons.TryGetValue(candidate.RevisionGuid,out reason)) plan.Blocked.Add(new BlockedRevision(candidate,reason));
+            }
             return plan;
         }
-        void Visit(Candidate c, Dictionary<string,Candidate> selected, HashSet<string> visiting, HashSet<string> done, Plan plan)
+        void Visit(Candidate candidate, Dictionary<string,Candidate> eligible, HashSet<string> visiting,
+            HashSet<string> checkedRevisions, Dictionary<string,string> reasons, Plan plan)
         {
-            if(done.Contains(c.RevisionGuid)) return;
-            if(!visiting.Add(c.RevisionGuid)) throw new InvalidOperationException("A dependency cycle blocks this operation.");
-            foreach(var parent in gateway.ReadParents(c.RevisionGuid))
+            var id=candidate.RevisionGuid;
+            if(checkedRevisions.Contains(id)) return;
+            if(!visiting.Add(id)) throw new RevisionBlockedException("A model dependency cycle involves "+candidate.RevisionHrid+".");
+            try
             {
-                if(!Id.Same(parent.WorkspaceGuid,c.Workspace.Guid)) throw new InvalidOperationException("Dependency in another workspace: "+parent.Hrid);
-                if(Obsolete(parent.StateName)) continue;
-                Candidate prerequisite;
-                if(!selected.TryGetValue(Id.Of(parent.RevisionGuid),out prerequisite))
-                    throw new InvalidOperationException(c.RevisionHrid+" is used by "+parent.Hrid+" which is not Obsolete. Also select this eligible old parent revision, or keep the model unchanged.");
-                Visit(prerequisite,selected,visiting,done,plan);
+                foreach(var parent in ActiveModelParents(candidate))
+                {
+                    var parentId=Id.Of(parent.RevisionGuid);
+                    Candidate prerequisite;
+                    if(!eligible.TryGetValue(parentId,out prerequisite))
+                    {
+                        if(reasons.ContainsKey(parentId))
+                            throw new RevisionBlockedException("Required parent revision "+parent.Hrid+" was skipped.");
+                        throw new RevisionBlockedException("This model is still used by "+parent.Hrid+" ("+parent.StateName+"). Its parent must be Obsolete or eligible in this selection.");
+                    }
+                    Visit(prerequisite,eligible,visiting,checkedRevisions,reasons,plan);
+                    if(reasons.ContainsKey(parentId))
+                        throw new RevisionBlockedException("Required parent revision "+parent.Hrid+" was skipped.");
+                }
+                plan.Ordered.Add(candidate);
             }
-            visiting.Remove(c.RevisionGuid); done.Add(c.RevisionGuid); plan.Ordered.Add(c);
+            catch(RevisionBlockedException blocked) { reasons.Add(id,blocked.Message); }
+            finally { visiting.Remove(id); checkedRevisions.Add(id); }
         }
-        public int Execute(Plan plan, string note, IAudit audit, Func<bool> cancelled, Action<string> progress)
+        public BatchResult Execute(Plan plan, string note, IAudit audit, Func<bool> cancelled, Action<string> progress)
         {
             if(plan==null || plan.Ordered.Count==0 || string.IsNullOrWhiteSpace(note)) throw new InvalidOperationException("A plan and a change note are required.");
-            int count=0;
-            foreach(var expected in plan.Ordered)
+            var result=new BatchResult(plan);
+            try
             {
-                if(cancelled()) break;
-                var actual=Refresh(expected);
-                foreach(var parent in gateway.ReadParents(actual.RevisionGuid))
-                    if(!Id.Same(parent.WorkspaceGuid,actual.Workspace.Guid) || !Obsolete(parent.StateName))
-                        throw new InvalidOperationException("A non-Obsolete parent protects "+actual.RevisionHrid+": "+parent.Hrid);
-                // Repeat after dependency reads, immediately before the only mutation.
-                Item before;
-                actual=Refresh(actual,out before);
-                audit.Write("intent",actual,note);
-                try { gateway.Transition(actual,note); }
-                catch(Exception ex)
-                { audit.Write("unknown-or-rejected",actual,ex.Message); throw new InvalidOperationException("The batch stopped. Check the result in Altium for "+actual.RevisionHrid+". No automatic retry was attempted.",ex); }
-                var after=gateway.ReadItem(actual.ItemGuid); Validate(after);
-                var updated=after.Revisions.Single(r=>Id.Same(r.Guid,actual.RevisionGuid));
-                if(!Id.Same(updated.StateGuid,actual.TargetGuid) || Id.Same(after.LatestGuid,actual.RevisionGuid) ||
-                    before.Revisions.Where(r=>!Id.Same(r.Guid,actual.RevisionGuid)).Any(r=>
-                        !after.Revisions.Any(a=>Id.Same(a.Guid,r.Guid) && Id.Same(a.StateGuid,r.StateGuid))))
-                { audit.Write("verification-failed",actual,"Unexpected state after the transition"); throw new InvalidOperationException("The transition could not be verified. The batch stopped."); }
-                CheckWorkspace(actual.Workspace.Key);
-                audit.Write("verified",actual,note); count++;
-                progress(actual.RevisionHrid+" → Obsolete ("+count+"/"+plan.Ordered.Count+")");
+                foreach(var block in plan.Skipped) audit.Write("skipped",block.Candidate,block.Reason);
+                foreach(var expected in plan.Ordered)
+                {
+                    if(cancelled()) throw new OperationCanceledException("Stopped at your request.");
+                    ApplyRevision(expected,note,audit,cancelled,result);
+                    var skipped=result.Blocked.LastOrDefault();
+                    progress(skipped!=null && skipped.Candidate.RevisionGuid==expected.RevisionGuid
+                        ? "Skipped "+expected.RevisionHrid : expected.RevisionHrid+" → Obsolete ("+result.VerifiedCount+" verified)");
+                }
             }
-            return count;
+            catch(Exception error) { result.StopReason=PermissionDiagnostics.Sanitize(error.Message); }
+            return result;
+        }
+        void ApplyRevision(Candidate expected, string note, IAudit audit, Func<bool> cancelled, BatchResult result)
+        {
+            Candidate actual;
+            Item before;
+            try
+            {
+                actual=Refresh(expected,out before);
+                var parent=ActiveModelParents(actual).FirstOrDefault();
+                if(parent!=null)
+                    throw new RevisionBlockedException("This model is still used by "+parent.Hrid+" ("+parent.StateName+").");
+                actual=Refresh(actual,out before);
+            }
+            catch(RevisionBlockedException blocked)
+            {
+                RecordSkip(result,audit,expected,blocked.Message);
+                return;
+            }
+            if(cancelled()) throw new OperationCanceledException("Stopped at your request.");
+            audit.Write("intent",actual,note);
+            result.UnverifiedRevision=actual;
+            try { gateway.Transition(actual,note); }
+            catch(RevisionBlockedException blocked)
+            {
+                // The gateway's last eligibility check failed before making a native request.
+                result.UnverifiedRevision=null;
+                RecordSkip(result,audit,actual,blocked.Message);
+                return;
+            }
+            catch(TransitionRejectedException rejected)
+            {
+                VerifyStates(before,actual,actual.BeforeGuid,audit);
+                result.UnverifiedRevision=null;
+                RecordSkip(result,audit,actual,rejected.Message);
+                return;
+            }
+            catch(Exception error)
+            {
+                var reason=PermissionDiagnostics.Summarize(error);
+                audit.Write("unknown-or-rejected",actual,reason);
+                throw new InvalidOperationException("Check the native Altium timeline for "+actual.RevisionHrid+". "+reason,error);
+            }
+            VerifyStates(before,actual,actual.TargetGuid,audit);
+            audit.Write("verified",actual,note);
+            result.UnverifiedRevision=null;
+            result.VerifiedCount++;
+        }
+        static void RecordSkip(BatchResult result, IAudit audit, Candidate candidate, string reason)
+        {
+            result.Blocked.Add(new BlockedRevision(candidate,reason));
+            audit.Write("skipped",candidate,reason);
+        }
+        void VerifyStates(Item before, Candidate candidate, string expectedState, IAudit audit)
+        {
+            try
+            {
+                CheckWorkspace(candidate.Workspace.Key);
+                var after=gateway.ReadItem(candidate.ItemGuid);
+                CheckWorkspace(candidate.Workspace.Key);
+                Validate(after);
+                if(!Id.Same(before.Guid,after.Guid) || before.Kind!=after.Kind || Id.Same(after.LatestGuid,candidate.RevisionGuid))
+                    throw new InvalidOperationException("The item, content type or protected latest revision changed during verification.");
+                var returned=after.Revisions.ToDictionary(r=>Id.Of(r.Guid));
+                foreach(var previous in before.Revisions)
+                {
+                    var id=Id.Of(previous.Guid);
+                    var required=Id.Same(id,candidate.RevisionGuid) ? expectedState : previous.StateGuid;
+                    Revision revision;
+                    if(!returned.TryGetValue(id,out revision) || !Id.Same(revision.StateGuid,required))
+                        throw new InvalidOperationException("Unexpected state after the request for "+previous.Hrid+".");
+                    if(id==candidate.RevisionGuid && expectedState==candidate.TargetGuid && !Obsolete(revision.StateName))
+                        throw new InvalidOperationException("Altium did not report the Obsolete state for "+candidate.RevisionHrid+".");
+                }
+            }
+            catch(Exception error)
+            {
+                var reason=PermissionDiagnostics.Summarize(error);
+                audit.Write("verification-failed",candidate,reason);
+                throw new InvalidOperationException("The result for "+candidate.RevisionHrid+" could not be verified. "+reason,error);
+            }
         }
     }
 }

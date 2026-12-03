@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.10 — 3 December 2026
+
+- Ignore project usage when evaluating old component revisions for retirement. Lifecycle changes target only components, schematic symbols and PCB footprints.
+- Skip a blocked revision and continue with eligible selections. Keep dependency checks for symbols and footprints and process selected parent revisions first.
+- Show per-revision skip reasons in the confirmation and the batch results. Keep the results visible in the main window and record skips in the audit journal when a batch runs.
+- Continue after a native refusal when it identifies the submitted event and a fresh read verifies the unchanged revision states. Stop on an uncertain request, session change, audit failure or failed verification.
+
 ## 0.1.9 — 18 November 2026
 
 - Fix the global permission lookup behind the 0.1.8 message "cannot resolve Library / Move revision between lifecycle states". Read the ACL of Altium's native lifecycle operation GUID directly, instead of enumerating the administrative operation tree and matching English names. Verify the identifier against the installed vendor SDK constant.

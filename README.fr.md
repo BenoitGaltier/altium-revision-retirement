@@ -2,11 +2,11 @@
 
 Extension C# **autonome**, chargée directement dans Altium Designer, pour passer les anciennes révisions de **composants, symboles et footprints** à l'état **Obsolete** dans le workspace actif. Elle ne dépend d'aucun bridge, serveur local ou application compagnon.
 
-**Dernière release : [version 0.1.9](https://github.com/BenoitGaltier/altium-revision-retirement/releases/latest)** : vérification des droits du workspace (révision, opération et transition) et modification limitée aux octets de l'entrée de notre extension dans le registre XML. La fenêtre non modale, la recherche par Revision ID, le filtre par dossiers et la conservation des résultats restent disponibles. L'archive Windows contient l'extension compilée et ses deux DLL Altium. Aucun Altium Developer, SDK, compilateur, IDE ou projet EPD n'est requis sur le poste utilisateur. Les tests utilisent des registres isolés ; la validation sur le poste du collègue concerné reste à effectuer.
+La [version 0.1.10](https://github.com/BenoitGaltier/altium-revision-retirement/releases/latest) ignore les usages en projet lors du passage à Obsolete d'une ancienne révision de composant. Elle poursuit avec les révisions admissibles et présente le motif de chaque blocage. L'archive Windows contient l'extension compilée et les deux DLL Altium nécessaires.
 
 ## Installation
 
-Télécharger **`altium-revision-retirement-0.1.9-windows-x64.zip`** dans les assets de la [dernière release de ce dépôt](https://github.com/BenoitGaltier/altium-revision-retirement/releases/latest), extraire l'archive, fermer Altium puis lancer dans son dossier. Le téléchargement est accessible sans compte GitHub ni invitation :
+Télécharger **`altium-revision-retirement-0.1.10-windows-x64.zip`** depuis la dernière release, extraire l'archive, fermer Altium puis exécuter `Install.ps1` dans le dossier extrait. [Releases GitHub](https://github.com/BenoitGaltier/altium-revision-retirement/releases/latest)
 
 ```powershell
 .\Install.ps1
@@ -25,9 +25,9 @@ L'ensemble des contrôles, états d'avancement, erreurs et confirmations de l'ex
 1. Se connecter au workspace voulu dans Altium Designer.
 2. La fenêtre reste ouverte sans bloquer Designer. Choisir éventuellement **Folders…**, puis saisir un **Revision ID** exact et cliquer sur **Search** pour lire toutes les anciennes révisions non Obsolete de cet élément. Sans identifiant, **Scan** parcourt les dossiers sélectionnés et leurs sous-dossiers. Le filtre s'applique aux deux modes ; une recherche sans résultat ne lance jamais de scan global. Les dernières révisions restent exclues, y compris celles masquées ou planifiées.
 3. Cocher les lignes une par une, ou utiliser **Select all** pour toutes celles possédant une transition directe valide. Les révisions sans droits suffisants ou sans transition directe restent visibles avec le motif de blocage.
-4. Cliquer sur **Set selected revisions to Obsolete…**. L'extension relit les données et vérifie les dépendances. Un modèle encore référencé par une révision non Obsolete est protégé : sélectionner aussi cette ancienne révision parente si elle est éligible, ou conserver le modèle. Une dernière révision parente n'est jamais ajoutée automatiquement.
-5. Vérifier le plan, saisir la note de changement obligatoire et confirmer. Les parents sélectionnés passent avant leurs modèles. L'extension ne crée aucune transition et ne contourne pas les droits.
-6. Continuer depuis la liste conservée. Les lignes vérifiées Obsolete sont décochées et désactivées ; les sélections non traitées restent disponibles. **Refresh list** relit uniquement les éléments affichés. Une tentative incertaine reste bloquée jusqu'au contrôle de la timeline Altium et à cette actualisation. **Stop** interrompt le lot entre deux opérations ; les transitions réussies restent appliquées.
+4. Cliquer sur **Set selected revisions to Obsolete…**. Un usage en projet n'empêche plus de traiter une révision de composant. Pour un symbole ou une empreinte, une dépendance active peut écarter la ligne.
+5. Vérifier le plan et les raisons des blocages. Saisir la note de changement et confirmer. Les révisions parentes sélectionnées passent avant leurs modèles.
+6. Consulter le bilan des révisions vérifiées, écartées, non vérifiées et non traitées. Les lignes restent visibles avec leur résultat. **Refresh list** relit les éléments affichés. **Stop** interrompt le lot entre deux opérations.
 
 ## Protections
 

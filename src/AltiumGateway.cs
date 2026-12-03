@@ -32,17 +32,36 @@ namespace AltiumRevisionRetirement
         }
         public Workspace ActiveWorkspace()
         {
-            var v=Vault();
+            return WorkspaceOf(Vault());
+        }
+        static Workspace WorkspaceOf(IEDMS_Vault v)
+        {
             if(string.IsNullOrWhiteSpace(v.GetServiceURL())) throw new InvalidOperationException("The workspace service URL is missing.");
             return new Workspace { Guid=Id.Of(v.GetVaultGUID()), Name=v.GetHRID(), UserGuid=Id.Of(v.GetUserGUID()), Url=v.GetServiceURL() };
         }
-        static void Check(IEDM_AsyncBasicResult result)
+        static void Check(IEDM_AsyncBasicResult result, string submittedChangeGuid=null)
         {
             // The native SDK expresses this timeout in seconds.
             if(result==null || !result.WaitUntilDone(60)) throw new InvalidOperationException("Altium returned no response or timed out. No automatic retry was attempted.");
             var output=result.GetOutput();
-            if(output==null || !output.GetSuccess()) throw new InvalidOperationException("Altium rejected the operation: "+(output==null ? "no response": output.GetMessage()));
+            if(output==null) throw new InvalidOperationException("Altium returned no request status.");
+            if(submittedChangeGuid==null && !output.GetSuccess())
+                throw new InvalidOperationException("Altium rejected the request. "+output.GetMessage());
             var records=result.GetResult();
+            if(submittedChangeGuid!=null && records!=null && records.GetRecordsCount()==1 && records.GetFirstErrorIndex()==0)
+            {
+                var failed=records.GetRecord(0);
+                Guid failedGuid;
+                if(failed!=null && !failed.GetSuccess() && Guid.TryParse(failed.GetGUID(),out failedGuid) &&
+                    failedGuid==Guid.Parse(submittedChangeGuid))
+                {
+                    var changes=((IULB_LifeCycleStateChangesResult)result).GetLifeCycleStateChanges();
+                    if(changes==null || changes.GetCount()==0)
+                        throw new TransitionRejectedException("Altium refused this transition. "+
+                            PermissionDiagnostics.Sanitize(failed.GetMessage()));
+                }
+            }
+            if(!output.GetSuccess()) throw new InvalidOperationException("Altium reported a failed transition request. "+output.GetMessage());
             if(records==null || !records.GetSuccess() || records.GetFirstErrorIndex()>=0)
                 throw new InvalidOperationException("Incomplete or rejected result: "+(records==null ? "no result": records.GetFirstErrorMessage()));
         }
@@ -155,7 +174,7 @@ namespace AltiumRevisionRetirement
         }
         Item ReadItemCore(string itemGuid,IEDMS_Vault v,PermissionRead permissions)
         {
-            if(ActiveWorkspace().Key!=permissions.User.WorkspaceKey) throw new InvalidOperationException("The active workspace or user changed during permission checks.");
+            if(ActiveWorkspace().Key!=permissions.User.WorkspaceKey) throw new WorkspaceChangedException();
             itemGuid=Id.Native(itemGuid);
             var rows=v.GetItemsByGUID(itemGuid,Options(),ReadFlags(),null,null); Check(rows);
             var native=rows.GetItemByGUID(itemGuid);
@@ -200,7 +219,7 @@ namespace AltiumRevisionRetirement
                 item.Revisions.Add(new Revision { Guid=Id.Of(r.GetGUID()), ItemGuid=Id.Of(r.GetItemGUID()), Hrid=r.GetHRID(),
                     StateGuid=Id.Of(r.GetLifeCycleStateGUID()), StateName=state.Name, Released=r.GetReleaseDate()>0, CanUpdate=r.GetCanUpdate() });
             }
-            if(ActiveWorkspace().Key!=permissions.User.WorkspaceKey) throw new InvalidOperationException("The active workspace or user changed during permission checks.");
+            if(ActiveWorkspace().Key!=permissions.User.WorkspaceKey) throw new WorkspaceChangedException();
             return item;
         }
         public IList<Parent> ReadParents(string revisionGuid)
@@ -227,26 +246,24 @@ namespace AltiumRevisionRetirement
 #if PERMISSION_DIAGNOSTICS
             throw new InvalidOperationException("Lifecycle transitions are disabled in this read-only diagnostic build.");
 #else
-            if(ActiveWorkspace().Key!=c.Workspace.Key) throw new InvalidOperationException("The active workspace has changed.");
-            var v=Vault();
             // Check again after the intent journal has been flushed to disk.
-            var item=ReadItem(c.ItemGuid);
-            var revision=item.Revisions.SingleOrDefault(r=>Id.Same(r.Guid,c.RevisionGuid));
-            var current=revision==null ? null: RetirementEngine.Describe(c.Workspace,item,revision);
-            if(current!=null && !current.Selectable) throw new InvalidOperationException(c.RevisionHrid+": "+current.Reason);
-            if(current==null || !current.Selectable || current.BeforeGuid!=c.BeforeGuid ||
-                current.TransitionGuid!=c.TransitionGuid || current.TargetGuid!=c.TargetGuid || ActiveWorkspace().Key!=c.Workspace.Key)
-                throw new InvalidOperationException("The revision or workspace changed before the transition.");
+            var engine=new RetirementEngine(this);
+            Item snapshot;
+            var current=engine.Refresh(c,out snapshot);
+            var v=Vault();
+            if(WorkspaceOf(v).Key!=current.Workspace.Key) throw new WorkspaceChangedException();
             // Single native lifecycle event. Never UpdateItemRevisions, change a definition, release data, or cascade.
+            var eventGuid=System.Guid.NewGuid().ToString("D").ToUpperInvariant();
             var change=v.CreateLifeCycleStateChange();
-            change.SetGUID(System.Guid.NewGuid().ToString("D").ToUpperInvariant());
-            change.SetItemRevisionGUID(Id.Native(c.RevisionGuid));
-            change.SetStateTransitionGUID(Id.Native(c.TransitionGuid));
-            change.SetStateAfterGUID(Id.Native(c.TargetGuid));
+            change.SetGUID(eventGuid);
+            change.SetItemRevisionGUID(Id.Native(current.RevisionGuid));
+            change.SetStateTransitionGUID(Id.Native(current.TransitionGuid));
+            change.SetStateAfterGUID(Id.Native(current.TargetGuid));
             change.SetNote(note);
             var list=v.CreateInterfaceList(); list.Add(change);
+            engine.CheckWorkspace(current.Workspace.Key);
             var result=v.AddLifeCycleStateChanges(list,new TEDMS_VaultFlagSet(TEDMS_VaultFlag.edmsWait,TEDMS_VaultFlag.edmsRefreshAfterAddUpdate),null,null);
-            Check(result);
+            Check(result,eventGuid);
             var changes=List<IULB_LifeCycleStateChange>(result.GetLifeCycleStateChanges());
             if(changes.Count!=1 || !Id.Same(changes[0].GetItemRevisionGUID(),c.RevisionGuid) || !Id.Same(changes[0].GetStateAfterGUID(),c.TargetGuid))
                 throw new InvalidOperationException("The transition acknowledgement is missing or unexpected.");

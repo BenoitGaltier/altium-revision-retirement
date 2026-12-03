@@ -93,6 +93,7 @@ static class UiSmokeTests
             Assert(grid.Rows.Count==0&&fixture.Scans==scans+1,"UI ignored folder scope");
             Assert(notifications.Count==2,"Unexpected fixture errors");English(f);
         }
+        TestPartialBatchForm(args[0]);
         var root=new WorkspaceFolder {Guid=G(),Name="Components"};var branch=new WorkspaceFolder {Guid=G(),Name="Components family",ParentGuid=root.Guid};
         var child=new WorkspaceFolder {Guid=G(),Name="Nested",ParentGuid=branch.Guid};var sibling=new WorkspaceFolder {Guid=G(),Name="Symbols",ParentGuid=root.Guid};
         using(var dialog=new FolderSelectionForm(new[]{root,branch,child,sibling},null))
@@ -141,6 +142,41 @@ static class UiSmokeTests
             using(var bitmap=new Bitmap(form.Width,form.Height)) {form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));bitmap.Save(args[0],System.Drawing.Imaging.ImageFormat.Png);}
             select.Invoke(form,new object[]{false});Assert(!((Button)Field(form,"apply")).Enabled,"Empty selection enabled Apply");
         }
-        Console.WriteLine("PASS English UI, modeless single window, Revision ID priority, folder selection, retained results after cancel/success/uncertain writes, targeted refresh and Fluidra layout; no native workspace used.");return 0;
+        Console.WriteLine("PASS English UI, modeless single window, search and folder controls, retained results, partial batch report and Fluidra layout. No native workspace used.");return 0;
+    }
+    static void TestPartialBatchForm(string preview)
+    {
+        var fixture=new FixtureGateway();
+        var notices=new List<string>();
+        var confirmations=0;
+        var data=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(preview)),"ui-partial-batch");
+        using(var form=Hidden(new RetirementForm(fixture,plan=>
+        {
+            confirmations++;
+            Assert(plan.Candidates.Count==1&&plan.Skipped.Count==1,"Confirmation did not separate eligible and blocked revisions");
+            return "Fixture note";
+        },(message,icon)=>notices.Add(message),data)))
+        {
+            form.Show();Application.DoEvents();
+            Invoke(form,"RunScan");
+            Invoke(form,"SelectRows",true);
+            fixture.Item.Revisions[0].CanUpdate=false;
+            Invoke(form,"RunApply");
+            var rows=((DataGridView)Field(form,"grid")).Rows.Cast<DataGridViewRow>().Select(r=>(RevisionRow)r.Tag).ToList();
+            Assert(rows.Count==2&&fixture.Writes==1&&confirmations==1,"Partial batch did not retain both rows and apply one");
+            Assert(rows[0].Availability.Contains("no edit rights")&&!rows[0].Selectable&&!rows[0].Selected&&
+                rows[1].CurrentState=="Obsolete","Blocked row lost its reason or successful row lost its new state");
+            Assert(notices.Single().Contains("1 verified")&&notices[0].Contains("1 skipped")&&
+                notices[0].Contains("CMP-001-01")&&notices[0].Contains("no edit rights"),"Final UI report omitted the blocked revision or reason");
+            Assert(fixture.Item.Revisions[2].StateName=="Draft","The latest revision was touched");
+            fixture.Item.Revisions[0].CanUpdate=true;
+            Invoke(form,"RefreshList");
+            Invoke(form,"SelectRows",true);
+            fixture.Item.Revisions[0].CanUpdate=false;
+            Invoke(form,"RunApply");
+            Assert(confirmations==1&&fixture.Writes==1&&notices.Count==2&&notices[1].Contains("0 verified")&&
+                notices[1].Contains("1 skipped")&&notices[1].Contains("no edit rights"),
+                "Fully blocked selection opened confirmation, wrote a revision or omitted the result");
+        }
     }
 }

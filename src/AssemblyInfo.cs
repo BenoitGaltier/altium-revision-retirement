@@ -10,6 +10,6 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyVersion("0.1.9.9000")]
 [assembly: AssemblyFileVersion("0.1.9.9000")]
 #else
-[assembly: AssemblyVersion("0.1.9.0")]
-[assembly: AssemblyFileVersion("0.1.9.0")]
+[assembly: AssemblyVersion("0.1.10.0")]
+[assembly: AssemblyFileVersion("0.1.10.0")]
 #endif

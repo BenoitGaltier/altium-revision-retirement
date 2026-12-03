@@ -11,6 +11,7 @@ namespace AltiumRevisionRetirement
         readonly IGateway gateway;
         readonly Func<Plan,string> confirm;
         readonly Action<string,MessageBoxIcon> notify;
+        readonly Action<string> showBatchReport;
         readonly string dataDirectory;
         readonly DataGridView grid=new DataGridView();
         readonly Label workspace=new Label(), status=new Label(), counts=new Label(), folderSummary=new Label(), resultScope=new Label();
@@ -28,6 +29,7 @@ namespace AltiumRevisionRetirement
             this.dataDirectory=dataDirectory;
             this.confirm=confirm??ShowConfirmation;
             this.notify=notify??((message,icon)=>MessageBox.Show(this,message,Text,MessageBoxButtons.OK,icon));
+            showBatchReport=notify==null ? (Action<string>)ShowBatchReport : report=>notify(report,MessageBoxIcon.Information);
             Text="Fluidra | Altium Revision Retirement"; Size=new Size(1250,820); MinimumSize=new Size(1000,600);
             StartPosition=FormStartPosition.CenterScreen; Font=new Font("Segoe UI",9F); AutoScaleMode=AutoScaleMode.Dpi;
             var layout=new TableLayoutPanel { Dock=DockStyle.Fill,RowCount=8,ColumnCount=1,Padding=new Padding(12) };
@@ -122,6 +124,7 @@ namespace AltiumRevisionRetirement
             var entry=(RevisionRow)row.Tag;var c=entry.Candidate;
             row.Cells[0].Value=entry.Selected && entry.Selectable;row.Cells["state"].Value=entry.CurrentState;
             row.Cells["latest"].Value=c.LatestHrid;row.Cells["reason"].Value=entry.Availability;
+            row.Cells["reason"].ToolTipText=entry.Availability;
             row.Cells[0].ReadOnly=!entry.Selectable;row.DefaultCellStyle.ForeColor=entry.Selectable ? Color.Black : Color.DimGray;
         }
         void ObserveAudit(string name,Candidate candidate)
@@ -203,25 +206,84 @@ namespace AltiumRevisionRetirement
             string journalPath=null;
             try
             {
-                status.Text="Checking revisions and dependencies…";status.Refresh();
+                status.Text="Checking the selected revisions…";status.Refresh();
                 var engine=new RetirementEngine(gateway); var plan=engine.Prepare(selected,Progress);
+                DisplaySkipped(plan.Skipped);
+                if(plan.Candidates.Count==0)
+                {
+                    ReportBatch(new BatchResult(plan),null);
+                    return;
+                }
                 string note=confirm(plan);
                 if(note==null) {status.Text="Operation cancelled. The list and selection are retained.";return;}
-                using(var journal=new AuditJournal(dataDirectory))
+                var result=new BatchResult(plan);
+                try
                 {
-                    journalPath=journal.Path;
-                    // The outer using owns the journal; the observer owns no resource.
-                    var observed=new ObservedAudit(journal,ObserveAudit);
-                    int changed=engine.Execute(plan,note,observed,()=>cancelled,Progress);
-                    status.Text=changed+" transition(s) verified. The list is retained.";
-                    notify(status.Text+Environment.NewLine+"Journal: "+journal.Path,MessageBoxIcon.Information);
+                    using(var journal=new AuditJournal(dataDirectory))
+                    {
+                        journalPath=journal.Path;
+                        var observed=new ObservedAudit(journal,ObserveAudit);
+                        result=engine.Execute(plan,note,observed,()=>cancelled,Progress);
+                    }
                 }
+                catch(Exception error) { result.StopReason=PermissionDiagnostics.Sanitize(error.Message); }
+                DisplaySkipped(result.Skipped);
+                ReportBatch(result,journalPath);
             }
             catch(Exception ex) {ShowError(journalPath==null ? ex: new InvalidOperationException(ex.Message+Environment.NewLine+"Journal: "+journalPath,ex));}
             finally
             {
                 foreach(DataGridViewRow row in grid.Rows) {((RevisionRow)row.Tag).FinishAttempt();DisplayRow(row);}
                 SetBusy(false);
+            }
+        }
+        void DisplaySkipped(IList<BlockedRevision> skipped)
+        {
+            if(skipped.Count==0) return;
+            var byRevision=skipped.ToDictionary(block=>block.Candidate.RevisionGuid);
+            foreach(DataGridViewRow gridRow in grid.Rows)
+            {
+                var row=(RevisionRow)gridRow.Tag;
+                BlockedRevision block;
+                if(!byRevision.TryGetValue(row.Candidate.RevisionGuid,out block)) continue;
+                row.Block(row.CurrentState,block.Reason);
+                DisplayRow(gridRow);
+            }
+        }
+        void ReportBatch(BatchResult result, string journalPath)
+        {
+            status.Text=result.VerifiedCount+" verified · "+result.Skipped.Count+" skipped · "+
+                (result.UnverifiedRevision==null ? 0 : 1)+" unverified · "+result.NotAttemptedCount+" not attempted";
+            var lines=new List<string> {status.Text};
+            if(result.UnverifiedRevision!=null)
+                lines.Add("Unverified revision: "+result.UnverifiedRevision.RevisionHrid+". Check its Altium timeline.");
+            if(!string.IsNullOrEmpty(result.StopReason)) lines.Add("Batch stopped. "+result.StopReason);
+            if(result.Skipped.Count>0)
+            {
+                lines.Add("");
+                lines.Add("Skipped revisions");
+                foreach(var block in result.Skipped)
+                    lines.Add(block.Candidate.RevisionHrid+" ("+block.Candidate.Kind+") — "+block.Reason);
+            }
+            if(journalPath!=null) {lines.Add("");lines.Add("Journal: "+journalPath);}
+            showBatchReport(string.Join(Environment.NewLine,lines));
+        }
+        void ShowBatchReport(string report)
+        {
+            using(var form=new Form {Text="Revision Retirement | Batch results",Size=new Size(850,460),
+                MinimumSize=new Size(550,320),StartPosition=FormStartPosition.CenterParent,Font=Font,AutoScaleMode=AutoScaleMode.Dpi})
+            {
+                var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=2};
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+                layout.Controls.Add(new TextBox {Text=report,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,
+                    Dock=DockStyle.Fill,AccessibleName="Batch results"},0,0);
+                var close=new Button {Text="Close",DialogResult=DialogResult.OK,AutoSize=true,Anchor=AnchorStyles.Right};
+                layout.Controls.Add(close,0,1);
+                form.Controls.Add(layout);
+                form.AcceptButton=close;
+                form.CancelButton=close;
+                form.ShowDialog(this);
             }
         }
         string ShowConfirmation(Plan plan)
@@ -241,9 +303,11 @@ namespace AltiumRevisionRetirement
             Text="Confirm transitions to Obsolete";Size=new Size(900,600);MinimumSize=new Size(750,480);StartPosition=FormStartPosition.CenterParent;Font=new Font("Segoe UI",9F);
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,RowCount=5,ColumnCount=1,Padding=new Padding(12)};
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,70));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,65));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
-            layout.Controls.Add(new Label {Dock=DockStyle.Fill,Text="Workspace: "+plan.Candidates[0].Workspace.Name+Environment.NewLine+plan.Candidates.Count+" old revisions in the order below. The batch stops on the first failure; previous transitions are not rolled back automatically."},0,0);
+            layout.Controls.Add(new Label {Dock=DockStyle.Fill,Text="Workspace: "+plan.Candidates[0].Workspace.Name+
+                Environment.NewLine+plan.Candidates.Count+" ready to apply · "+plan.Skipped.Count+" skipped"},0,0);
             var list=new ListBox {Dock=DockStyle.Fill,HorizontalScrollbar=true};
             foreach(var c in plan.Candidates) list.Items.Add(c.Kind+" | "+c.RevisionHrid+" → Obsolete | protected latest: "+c.LatestHrid);
+            foreach(var block in plan.Skipped) list.Items.Add("Skipped | "+block.Candidate.RevisionHrid+" | "+block.Reason);
             layout.Controls.Add(list,0,1);layout.Controls.Add(new Label {Text="Change note (required; recorded in Altium):",Dock=DockStyle.Fill},0,2);
             note.Multiline=true;note.MaxLength=500;note.Dock=DockStyle.Fill;layout.Controls.Add(note,0,3);
             var buttons=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};

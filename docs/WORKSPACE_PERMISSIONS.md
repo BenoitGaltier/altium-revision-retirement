@@ -27,7 +27,7 @@ Workspace administrators are identified by Altium's native administrator flag an
 
 | Message | Meaning |
 | --- | --- |
-| Workspace permissions verified | The configured rights for the active subject permit this direct transition; dependency checks remain. |
+| Workspace permissions verified | The current workspace rights permit this direct transition. Apply checks them again and verifies dependencies for symbols and footprints. |
 | Workspace permission denied: no edit rights | The native revision record reports no effective edit access. |
 | Workspace permission denied: Library / ... | The global operation ACL does not authorize this subject. |
 | Workspace permission denied: this lifecycle transition ... | The transition ACL does not authorize this subject. |
@@ -36,7 +36,7 @@ Workspace administrators are identified by Altium's native administrator flag an
 
 If the operation ACL request fails, the message identifies `GetACLEntries` and retains a bounded, sanitized error from Altium. If the ACL was read but a configured principal or group cannot be resolved, a separate message identifies that stage. These blocking reasons are also written to `%LOCALAPPDATA%\AltiumRevisionRetirement\Diagnostics\last-scan.txt` after a completed search/scan. URLs and credential-like values are redacted before native read errors reach these diagnostics. No report is uploaded automatically.
 
-Global configuration and group membership are shared only within one inventory read. A targeted refresh, confirmation preflight and each reread before a write create a fresh permission context. Native ACL calls use force-refresh flags. The final native writer rereads eligibility after the audit intent and the server independently authorizes the actual lifecycle event. A refusal or uncertain response stops the batch; no automatic retry or permission modification is attempted.
+Global configuration and group membership are shared only within one inventory read. A targeted refresh, confirmation preflight and each reread before a write create a fresh permission context. Native ACL calls use force-refresh flags. The native writer rereads eligibility after the audit intent and the server authorizes the event. A local permission block skips the revision. A response that leaves the outcome uncertain stops the batch.
 
 ## Acceptance status
 

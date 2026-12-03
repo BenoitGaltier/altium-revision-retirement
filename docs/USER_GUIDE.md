@@ -8,7 +8,7 @@ The extension runs directly inside Altium Designer. It uses the active Altium 36
 
 Requirements: Windows x64, .NET Framework 4.8 and a licensed Altium Designer installation. The two Altium runtime DLLs are included in the compiled package. Altium Developer, an SDK, compiler, IDE and SDK ticket are not needed on the target PC.
 
-1. Download **`altium-revision-retirement-0.1.9-windows-x64.zip`** from [this repository's latest GitHub release](https://github.com/BenoitGaltier/altium-revision-retirement/releases/latest) and extract the complete ZIP. No GitHub account or repository invitation is required to download it. Choose the compiled Windows asset; the automatic Source code archives are for development. Version 0.1.9 is the latest release; native acceptance of its new workflow remains pending.
+1. Download **`altium-revision-retirement-0.1.10-windows-x64.zip`** and extract the complete archive. [GitHub Releases](https://github.com/BenoitGaltier/altium-revision-retirement/releases/latest)
 2. Close Altium Designer normally and handle your own unsaved documents.
 3. In 64-bit PowerShell, from the extracted package folder, run:
 
@@ -57,12 +57,12 @@ Version 0.1.9 corrects the global permission lookup used by 0.1.8. If the old ve
 1. Connect to the intended workspace in Designer. Open the extension and check the workspace name and URL.
 2. Optionally click **Folders…**, choose branches under **Components** and confirm the filter. For one item, enter an exact **Revision ID** and click **Search** (or press Enter). All its older non-Obsolete revisions are returned; the latest is protected even when its ID was used to find the item. A missing ID or an item outside the selected folders returns no rows and never starts a global scan. To inventory folders instead, clear the ID and click **Scan**. The scan discovers the complete folder tree under Components, then inventories only selected branches. Both modes include older `Draft` revisions. Reading all item histories can take several minutes. The scan's final status retains the number of folders, active items and revisions read, and deleted items excluded. Single-revision items and the latest revision of every item are excluded. Hidden latest revisions are also protected.
 3. Review the item, revision, current state and protected latest revision. Availability distinguishes verified workspace rights, no edit rights on that revision, a global operation refusal, a local transition refusal, required approval and unverified permissions. Unverified rights block selection without being labeled a confirmed refusal. See the [workspace permission checks](https://github.com/BenoitGaltier/altium-revision-retirement/blob/main/docs/WORKSPACE_PERMISSIONS.md). Missing or ambiguous Obsolete states and missing direct transitions also remain visible as blocked rows.
-4. Select the revisions to retire. **Select all** selects eligible rows; it does not bypass the dependency checks.
-5. Click **Set selected revisions to Obsolete…**. The extension rereads the items and their parent references. If a symbol or footprint is still referenced by a non-Obsolete parent, the operation stops unless that old parent is also explicitly selected and eligible. A latest parent is never added to the selection.
-6. Review the ordered plan. Selected parents appear before their models. Enter a short note explaining the change, then click **Confirm**. Closing or cancelling this dialog applies no transition.
-7. Continue from the same list. Successfully verified revisions now show **Obsolete**, are unchecked and cannot be selected again. Unattempted rows and their selections remain. Cancelling the confirmation or a failed validation also retains the list. Use **Refresh list** for a targeted reread without scanning again. A fresh successful Search or Scan replaces the list; a failed or stopped read preserves the previous results and their displayed scope.
+4. Select the revisions to retire. **Select all** selects eligible rows.
+5. Click **Set selected revisions to Obsolete…**. The extension rereads the selected revisions and their permissions. For components, project usage is ignored. For symbols and footprints, a non-Obsolete parent must be an eligible revision in the selection. A blocked model is skipped.
+6. Review the eligible revisions and the reasons for any skips. Selected parent revisions appear before their models. Enter a change note and click **Confirm**. If all selected revisions are blocked, the results open directly.
+7. Review **Batch results** for the number of verified, skipped, unverified and unattempted revisions. Each skip shows the revision ID and reason. The main list retains all rows. Verified revisions show **Obsolete**, skipped rows retain the reason in **Availability**, and unattempted rows keep their selection. Use **Refresh list** to reread the displayed items.
 
-For example, if component revision `COMP-001-02` is the latest and still uses `SYM-001-01`, that symbol revision is protected by the parent reference. The extension does not retire the latest component or replace its symbol automatically. If an eligible old component revision is the only non-Obsolete parent of an old symbol, explicitly selecting both allows the component to be processed first.
+An old component and an old symbol referenced by a current component can be in the same selection. The old component can pass to Obsolete even when it is used in a project. The symbol is skipped with the parent component's revision ID in the results. Only the lifecycle states of selected, eligible component, symbol and footprint revisions can change.
 
 ## Journal and interrupted operations
 
@@ -74,9 +74,9 @@ The local CSV journal is stored at:
 
 An **intent** event is flushed to disk before each native transition. A **verified** event is written after a fresh read confirms the target state and the unchanged states of the other revisions. The note is also submitted to Altium with the lifecycle event.
 
-The batch stops on the first rejected or uncertain operation. It does not retry automatically and does not undo successful changes. If an intent has no verified event, check the revision's native Altium timeline before deciding whether to retry. A lost response can occur after the server has already accepted a change.
+The batch continues after a revision is blocked before submission. It also continues after an explicit Altium refusal when the response identifies the submitted event and a fresh read confirms that revision states stayed the same. These outcomes use a **skipped** journal event. A lost response or failed verification stops the batch because the change may already have been applied. Check the revision's native Altium timeline for an intent with neither a verified nor a skipped event.
 
-An uncertain row stays visible, unchecked and blocked. Review its native timeline, then use **Refresh list** to read its current state. Already Obsolete or newly latest revisions remain blocked. Every subsequent Apply repeats the existing workspace, latest-revision, permission and dependency checks; retaining a row never authorizes a stale write.
+An uncertain row stays visible, unchecked and blocked. Review its native timeline, then use **Refresh list** to read its current state. Apply rereads workspace identity, latest revision, permissions and model dependencies for every batch.
 
 ## Troubleshooting
 

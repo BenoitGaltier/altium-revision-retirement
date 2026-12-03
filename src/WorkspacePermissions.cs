@@ -107,13 +107,17 @@ namespace AltiumRevisionRetirement
     {
         public static string Summarize(Exception error)
         {
-            var message=error.Message??"";
+            return error.GetType().Name+": "+Sanitize(error.Message);
+        }
+        internal static string Sanitize(string message)
+        {
+            message=message??"";
             message=Regex.Replace(message,@"https?://[^\s""'<>]+","[URL]",RegexOptions.IgnoreCase);
             message=Regex.Replace(message,@"\bBearer\s+[^\s""',;]+","Bearer [redacted]",RegexOptions.IgnoreCase);
             message=Regex.Replace(message,@"\b(?:password|pwd|token|[a-z_]*session[a-z_]*|ticket|authorization)\b[""']?\s*[:=]\s*(?:""[^""]*""|'[^']*'|[^\s;,}]+)","[credential redacted]",RegexOptions.IgnoreCase);
             message=Regex.Replace(message,@"\s+"," ").Trim();
             if(message.Length>350) message=message.Substring(0,350)+"...";
-            return error.GetType().Name+": "+message;
+            return message;
         }
     }
 }
